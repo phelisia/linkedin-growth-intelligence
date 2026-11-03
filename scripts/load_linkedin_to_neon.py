@@ -26,13 +26,12 @@ def extract_post_details(url):
     if pd.isna(url):
         return None, None
 
-    decoded = unquote(str(url))
+    decoded = unquote(str(url)).strip()
 
     group_match = re.search(
         r"urn:li:groupPost:(\d+-\d+)",
         decoded
     )
-
     if group_match:
         return group_match.group(1), "groupPost"
 
@@ -40,17 +39,22 @@ def extract_post_details(url):
         r"urn:li:(share|ugcPost):(\d+)",
         decoded
     )
-
     if regular_match:
         return regular_match.group(2), regular_match.group(1)
 
-    match = re.search(
+    activity_match = re.search(
+        r"urn:li:activity:(\d+)",
+        decoded
+    )
+    if activity_match:
+        return activity_match.group(1), "activity"
+
+    fallback_match = re.search(
         r"(share|ugcPost|activity)-(\d+)",
         decoded
     )
-
-    if match:
-        return match.group(2), match.group(1)
+    if fallback_match:
+        return fallback_match.group(2), fallback_match.group(1)
 
     return None, None
 
@@ -101,16 +105,47 @@ posts = pd.DataFrame({
     "post_content": shares["ShareCommentary"],
 })
 
-if posts["post_id"].isna().any():
-    raise ValueError(
-        "Some posts have missing IDs. "
-        "Resolve them before loading."
-    )
+# ==========================================
+# VALIDATE AND FILTER HISTORICAL POSTS
+# ==========================================
+
+# A valid post must have both a LinkedIn post ID
+# and its original ShareLink.
+valid_posts = (
+    posts["post_id"].notna()
+    & posts["post_url"].notna()
+    & posts["post_id"].astype("string").str.strip().ne("")
+    & posts["post_url"].astype("string").str.strip().ne("")
+)
+
+rejected_count = int((~valid_posts).sum())
+
+# Keep only rows that can be identified as actual posts.
+posts = posts.loc[valid_posts].copy()
+
+# Normalize IDs before checking uniqueness.
+posts["post_id"] = posts["post_id"].astype(str).str.strip()
 
 if posts["post_id"].duplicated().any():
+    duplicates = posts.loc[
+        posts["post_id"].duplicated(keep=False),
+        "post_id"
+    ].tolist()
+
     raise ValueError(
-        "Duplicate post IDs found in the shares export."
+        f"Duplicate post IDs found in valid posts: {duplicates[:10]}"
     )
+
+if posts.empty:
+    raise ValueError("No valid posts found in the Shares export.")
+
+print("\nPOST INVENTORY VALIDATION")
+print("-------------------------")
+print(f"Source rows: {len(shares)}")
+print(f"Valid posts: {len(posts)}")
+print(f"Excluded malformed rows: {rejected_count}")
+print(f"Duplicate post IDs: {posts['post_id'].duplicated().sum()}")
+
 
 
 # ==================================================

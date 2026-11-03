@@ -37,8 +37,37 @@ def extract_post_id(url):
     return match.group(1) if match else None
 
 # Load original posts
+# Load original posts
 posts = pd.read_csv(SHARES_FILE, dtype=str)
 posts["post_id"] = posts["ShareLink"].apply(extract_post_id)
+
+# Separate malformed or non-post rows for auditing.
+invalid_posts = posts[
+    posts["post_id"].isna() | posts["ShareLink"].isna()
+].copy()
+
+REJECTED_FILE = BASE / "data/processed/rejected_share_rows.csv"
+invalid_posts.to_csv(REJECTED_FILE, index=False)
+
+# Only valid posts should enter the analytics collection queue.
+posts = posts[
+    posts["post_id"].notna() & posts["ShareLink"].notna()
+].copy()
+
+# Stop if valid post IDs are duplicated.
+if posts["post_id"].duplicated().any():
+    duplicates = posts[
+        posts["post_id"].duplicated(keep=False)
+    ]
+    raise ValueError(
+        "Duplicate post IDs found in valid source records:\n"
+        + duplicates[["post_id", "ShareLink"]].to_string(index=False)
+    )
+
+print("Original CSV records:", len(posts) + len(invalid_posts))
+print("Valid posts:", len(posts))
+print("Excluded malformed rows:", len(invalid_posts))
+print("Excluded rows saved to:", REJECTED_FILE)
 
 # Collect IDs from Excel analytics
 excel_ids = set()
@@ -105,7 +134,6 @@ queue["checked_at"] = queue["post_id"].map(
 )
 
 # Validation
-assert len(queue) == 638, "Unexpected number of posts"
 assert queue["post_id"].notna().all(), "Missing post IDs"
 assert queue["post_url"].notna().all(), "Missing URLs"
 assert queue["post_id"].is_unique, "Duplicate post IDs"
