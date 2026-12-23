@@ -18,6 +18,8 @@ Output:
     data/processed/linkedin_media_first20.csv
 
 This script does not modify Neon PostgreSQL.
+
+this is how the orignal script was named: classify_linkedin_media_original_backup_fall_into_these_after_metrics_dictionary.py
 """
 
 import os
@@ -494,7 +496,7 @@ def main():
 
     print(f"\nResults saved to: {OUTPUT_FILE}")
 
-    print("\nNeon database was not modified.")
+    print("\nNeon database was not modified..")
 
 
 if __name__ == "__main__":
