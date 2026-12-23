@@ -19,7 +19,7 @@ Output:
 
 This script does not modify Neon PostgreSQL.
 """
-
+import json
 import os
 import re
 import csv
@@ -114,7 +114,7 @@ def get_database_connection():
         "port": int(resolve_env(db_config.get("port", 5432))),
         "dbname": resolve_env(db_config["dbname"]),
         "user": resolve_env(db_config["user"]),
-        "password": resolve_env(db_config["pass"]),
+        "password": resolve_env(db_config.get("password", db_config.get("pass"))),
         "sslmode": resolve_env(db_config.get("sslmode", "require")),
         "connect_timeout": 15,
     }
@@ -279,6 +279,53 @@ def classify_html(html, post_id):
     # DOCUMENT
     # --------------------------------------------------
 
+        # --------------------------------------------------
+    # NATIVE LINKEDIN DOCUMENT
+    # --------------------------------------------------
+
+    document_iframe = post.select_one(
+        "iframe[data-id='feed-paginated-document-content']"
+    )
+
+    if document_iframe:
+        raw_config = document_iframe.get(
+            "data-native-document-config"
+        )
+
+        try:
+            config = json.loads(raw_config)
+            doc = config.get("doc", {})
+            page_count = doc.get("totalPageCount")
+
+            if (
+                doc.get("type") == "presentation"
+                and isinstance(page_count, int)
+                and not isinstance(page_count, bool)
+                and page_count > 1
+            ):
+                return {
+                    "content_format": "multi_image",
+                    "confidence": "high",
+                    "evidence": f"native_document_{page_count}_pages",
+                    "needs_review": False,
+                }
+
+            return {
+                "content_format": "unknown",
+                "confidence": "none",
+                "evidence": "native_document_requires_review",
+                "needs_review": True,
+            }
+
+        except (TypeError, ValueError, AttributeError):
+            return {
+                "content_format": "unknown",
+                "confidence": "none",
+                "evidence": "native_document_config_invalid",
+                "needs_review": True,
+            }
+
+    # Retain legacy document-navigation detection.
     documents = post.select(
         "button[aria-label='Go to next page of document'], "
         "button[aria-label='Go to previous page of document']"
@@ -286,27 +333,9 @@ def classify_html(html, post_id):
 
     if documents:
         return {
-            "content_format": "document",
-            "confidence": "high",
-            "evidence": "document_navigation_in_original_post",
-            "needs_review": False,
-        }
-
-    # --------------------------------------------------
-    # POLL
-    # --------------------------------------------------
-
-    polls = post.select(
-        "[data-test-id*='poll'], "
-        "[class*='poll-option'], "
-        "[class*='polls-vote']"
-    )
-
-    if polls:
-        return {
-            "content_format": "poll",
-            "confidence": "medium",
-            "evidence": "poll_elements_in_original_post",
+            "content_format": "unknown",
+            "confidence": "none",
+            "evidence": "document_navigation_requires_review",
             "needs_review": True,
         }
 

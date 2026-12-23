@@ -1,170 +1,116 @@
+"""Build a recurring analytics queue from Neon. Database access is read-only."""
+import argparse
+from datetime import date
+import os
 from pathlib import Path
-from urllib.parse import unquote
 import re
+from urllib.parse import unquote
+
 import pandas as pd
+import psycopg
+import yaml
 
 BASE = Path(__file__).resolve().parent.parent
 
-SHARES_FILE = BASE / "data/raw/Shares_970632177.csv"
-EXCEL_FILE = BASE / "data/processed/post_analytics_parsed.csv"
-HTML_FILE = BASE / "data/processed/html_analytics_matched.csv"
-OUTPUT_FILE = BASE / "data/processed/analytics_collection_queue.csv"
-UNAVAILABLE_FILE = BASE / "data/processed/unavailable_analytics.csv"
 
 def extract_post_id(url):
     if pd.isna(url):
         return None
-
     decoded = unquote(str(url))
-
-    group = re.search(r"urn:li:groupPost:(\d+-\d+)", decoded)
-    if group:
-        return group.group(1)
-
-    match = re.search(
+    for pattern in (
+        r"urn:li:groupPost:(\d+-\d+)",
         r"urn:li:(?:share|ugcPost|activity):(\d+)",
-        decoded
-    )
-
-    if match:
-        return match.group(1)
-
-    match = re.search(
         r"(?:share|ugcPost|activity)-(\d+)",
-        decoded
+    ):
+        match = re.search(pattern, decoded)
+        if match:
+            return match.group(1)
+    return None
+
+
+def resolve_env(value):
+    if not isinstance(value, str):
+        return value
+    match = re.fullmatch(r"""\{\{\s*env_var\(\s*['"]([^'"]+)['"]\s*\)\s*\}\}""", value.strip())
+    if match:
+        return os.environ[match.group(1)]
+    return value
+
+
+def fetch_posts():
+    profiles = yaml.safe_load((Path.home() / ".dbt/profiles.yml").read_text(encoding="utf-8"))
+    profile = profiles["linkedin_intelligence"]
+    config = profile["outputs"][profile.get("target", "dev")]
+    connection = {key: resolve_env(config[key]) for key in ("host", "dbname", "user")}
+    connection.update(
+        password=resolve_env(config.get("password", config.get("pass"))),
+        port=int(resolve_env(config.get("port", 5432))),
+        sslmode=resolve_env(config.get("sslmode", "require")),
+        connect_timeout=15,
     )
+    with psycopg.connect(**connection) as conn:
+        conn.execute("SET TRANSACTION READ ONLY")
+        rows = conn.execute("""
+            SELECT p.post_id, p.post_url, p.post_date,
+                   EXISTS (SELECT 1 FROM raw.linkedin_post_analytics a WHERE a.post_id=p.post_id)
+            FROM raw.linkedin_posts p
+            ORDER BY p.post_date DESC NULLS LAST, p.post_id
+        """).fetchall()
+    return rows
 
-    return match.group(1) if match else None
 
-# Load original posts
-# Load original posts
-posts = pd.read_csv(SHARES_FILE, dtype=str)
-posts["post_id"] = posts["ShareLink"].apply(extract_post_id)
+def read_ids(path):
+    if not path.exists():
+        return set()
+    frame = pd.read_csv(path, dtype=str)
+    if "post_id" not in frame:
+        raise ValueError(f"Missing post_id column in {path}")
+    return set(frame["post_id"].dropna().str.strip())
 
-# Separate malformed or non-post rows for auditing.
-invalid_posts = posts[
-    posts["post_id"].isna() | posts["ShareLink"].isna()
-].copy()
 
-REJECTED_FILE = BASE / "data/processed/rejected_share_rows.csv"
-invalid_posts.to_csv(REJECTED_FILE, index=False)
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true", help="Show counts without writing the queue")
+    parser.add_argument("--project-root", type=Path, default=BASE)
+    parser.add_argument("--since", type=date.fromisoformat, help="Include posts published on or after YYYY-MM-DD")
+    args = parser.parse_args()
+    processed = args.project_root / "data/processed"
+    local = read_ids(processed / "post_analytics_parsed.csv")
+    html = read_ids(processed / "html_analytics_matched.csv")
+    unavailable_file = processed / "unavailable_analytics.csv"
+    unavailable = read_ids(unavailable_file)
+    checked = {}
+    if unavailable_file.exists():
+        frame = pd.read_csv(unavailable_file, dtype=str)
+        if "checked_at" in frame:
+            checked = dict(zip(frame["post_id"], frame["checked_at"]))
+    records = []
+    for pid, url, post_date, in_db in fetch_posts():
+        if args.since and (post_date is None or post_date.date() < args.since):
+            continue
+        if in_db or pid in local or pid in html:
+            status = "collected"
+        elif pid in unavailable:
+            status = "unavailable"
+        elif not url:
+            status = "missing_url"
+        else:
+            status = "pending"
+        records.append(dict(post_id=pid, post_url=url, post_date=post_date,
+                            status=status, checked_at=checked.get(pid)))
+    queue = pd.DataFrame(records, columns=["post_id", "post_url", "post_date", "status", "checked_at"])
+    if not queue["post_id"].is_unique:
+        raise ValueError("Duplicate post IDs in Neon inventory")
+    print("Total posts:", len(queue))
+    print("Collection status:", queue["status"].value_counts().to_dict())
+    if not args.dry_run:
+        processed.mkdir(parents=True, exist_ok=True)
+        destination = processed / "analytics_collection_queue.csv"
+        temporary = destination.with_suffix(".tmp")
+        queue.to_csv(temporary, index=False)
+        temporary.replace(destination)
+        print("Queue saved:", destination)
 
-# Only valid posts should enter the analytics collection queue.
-posts = posts[
-    posts["post_id"].notna() & posts["ShareLink"].notna()
-].copy()
 
-# Stop if valid post IDs are duplicated.
-if posts["post_id"].duplicated().any():
-    duplicates = posts[
-        posts["post_id"].duplicated(keep=False)
-    ]
-    raise ValueError(
-        "Duplicate post IDs found in valid source records:\n"
-        + duplicates[["post_id", "ShareLink"]].to_string(index=False)
-    )
-
-print("Original CSV records:", len(posts) + len(invalid_posts))
-print("Valid posts:", len(posts))
-print("Excluded malformed rows:", len(invalid_posts))
-print("Excluded rows saved to:", REJECTED_FILE)
-
-# Collect IDs from Excel analytics
-excel_ids = set()
-
-if EXCEL_FILE.exists():
-    excel = pd.read_csv(EXCEL_FILE, dtype=str)
-
-    # The Excel parser extracts the ORIGINAL post ID
-    # from the post URL inside each report.
-    excel_ids = set(
-        excel["post_id"].dropna().astype(str).str.strip()
-    )
-
-    # Remove empty IDs
-    excel_ids.discard("")
-
-# Collect IDs from HTML analytics
-html_ids = set()
-
-if HTML_FILE.exists():
-    html = pd.read_csv(HTML_FILE, dtype=str)
-    html_ids = set(html["post_id"].dropna())
-
-# Combine collected IDs
-collected_ids = excel_ids | html_ids
-
-# Build queue
-queue = pd.DataFrame({
-    "post_id": posts["post_id"],
-    "post_url": posts["ShareLink"],
-    "post_date": posts["Date"],
-})
-
-# Load posts confirmed unavailable.
-unavailable_ids = set()
-unavailable_dates = {}
-
-if UNAVAILABLE_FILE.exists():
-    unavailable = pd.read_csv(UNAVAILABLE_FILE, dtype=str)
-
-    unavailable_ids = set(unavailable["post_id"].dropna())
-
-    unavailable_dates = dict(
-        zip(
-            unavailable["post_id"],
-            unavailable["checked_at"]
-        )
-    )
-
-# Collected takes priority over unavailable.
-def determine_status(post_id):
-    if post_id in collected_ids:
-        return "collected"
-
-    if post_id in unavailable_ids:
-        return "unavailable"
-
-    return "pending"
-
-queue["status"] = queue["post_id"].apply(determine_status)
-
-queue["checked_at"] = queue["post_id"].map(
-    unavailable_dates
-)
-
-# Validation
-assert queue["post_id"].notna().all(), "Missing post IDs"
-assert queue["post_url"].notna().all(), "Missing URLs"
-assert queue["post_id"].is_unique, "Duplicate post IDs"
-
-# Save
-OUTPUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-queue.to_csv(OUTPUT_FILE, index=False)
-
-print("\nLINKEDIN ANALYTICS COLLECTION QUEUE")
-print("-" * 45)
-
-print("Total posts:", len(queue))
-print("Unique post IDs:", queue["post_id"].nunique())
-print("Missing URLs:", queue["post_url"].isna().sum())
-print("Duplicate IDs:", queue["post_id"].duplicated().sum())
-
-print("\nCOLLECTION STATUS")
-print("Excel analytics IDs:", len(excel_ids))
-print("HTML analytics IDs:", len(html_ids))
-print("Collected historical posts:", (queue["status"] == "collected").sum())
-print("Pending:", (queue["status"] == "pending").sum())
-print("Unavailable:", (queue["status"] == "unavailable").sum())
-
-print("\nFIRST PENDING POST")
-
-pending = queue[queue["status"] == "pending"]
-
-if not pending.empty:
-    print("Post ID:", pending.iloc[0]["post_id"])
-    print("Post URL:", pending.iloc[0]["post_url"])
-else:
-    print("All posts have analytics!")
-
-print("\nSaved to:", OUTPUT_FILE)
+if __name__ == "__main__":
+    main()

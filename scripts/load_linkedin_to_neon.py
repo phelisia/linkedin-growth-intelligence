@@ -1,3 +1,213 @@
+"""Optional insert-only post import for load_linkedin_to_neon.py."""
+import argparse
+import csv
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import unquote
+
+import psycopg
+import yaml
+
+
+def load_posts_only():
+    parser = argparse.ArgumentParser(description="Insert new LinkedIn posts only")
+    parser.add_argument("--posts-only", action="store_true", required=True)
+    parser.add_argument("--shares-file", required=True, type=Path)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent.parent
+    source = args.shares_file if args.shares_file.is_absolute() else root / args.shares_file
+    with source.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if not {"ShareLink", "Date", "ShareCommentary"}.issubset(reader.fieldnames or []):
+            raise ValueError("Shares CSV is missing required columns")
+        rows = list(reader)
+    if not rows:
+        raise ValueError("Shares CSV is empty")
+
+    def identify(url):
+        decoded = unquote(url or "").strip()
+        for pattern in (r"urn:li:(groupPost):(\d+-\d+)",
+                        r"urn:li:(share|ugcPost|activity):(\d+)",
+                        r"(share|ugcPost|activity)-(\d+)"):
+            match = re.search(pattern, decoded)
+            if match:
+                return match.group(2), match.group(1)
+        raise ValueError("Could not extract a post ID from a ShareLink")
+
+    values = []
+    seen = set()
+    for row in rows:
+        url = (row["ShareLink"] or "").strip()
+        pid, kind = identify(url)
+        if pid in seen:
+            raise ValueError(f"Duplicate post ID in CSV: {pid}. Import cancelled.")
+        seen.add(pid)
+        stamp = (row["Date"] or "").strip()
+        if not stamp:
+            raise ValueError(f"Missing publication date for {pid}")
+        date = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if date.tzinfo is not None:
+            date = date.astimezone(timezone.utc).replace(tzinfo=None)
+        values.append((pid, kind, date, url, row["ShareCommentary"] or None))
+
+    def resolve(value):
+        if not isinstance(value, str):
+            return value
+        match = re.fullmatch(r"""\{\{\s*env_var\(\s*['"]([^'"]+)['"]\s*\)\s*\}\}""", value.strip())
+        return os.environ[match.group(1)] if match else value
+
+    profiles = yaml.safe_load((Path.home() / ".dbt/profiles.yml").read_text(encoding="utf-8"))
+    profile = profiles["linkedin_intelligence"]
+    config = profile["outputs"][profile.get("target", "dev")]
+    connection = {k: resolve(config[k]) for k in ("host", "dbname", "user")}
+    connection.update(password=resolve(config.get("password", config.get("pass"))),
+                      port=int(resolve(config.get("port", 5432))),
+                      sslmode=resolve(config.get("sslmode", "require")), connect_timeout=15)
+    with psycopg.connect(**connection) as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        if args.dry_run:
+            conn.execute("SET TRANSACTION READ ONLY")
+        existing = {r[0] for r in conn.execute(
+            "SELECT post_id FROM raw.linkedin_posts WHERE post_id=ANY(%s)", (list(seen),)).fetchall()}
+        pending = [value for value in values if value[0] not in existing]
+        print(f"CSV rows: {len(values)} | Existing: {len(existing)} | New: {len(pending)}")
+        if args.dry_run:
+            print("Dry run complete. No database records changed.")
+            return
+        if conn.execute("""SELECT 1 FROM pg_trigger WHERE tgrelid='raw.linkedin_posts'::regclass
+            AND NOT tgisinternal""").fetchone() or conn.execute("""SELECT 1 FROM pg_rules
+            WHERE schemaname='raw' AND tablename='linkedin_posts'""").fetchone():
+            raise RuntimeError("Unexpected post triggers or rules; import cancelled")
+        inserted = 0
+        for value in pending:
+            result = conn.execute("""
+                INSERT INTO raw.linkedin_posts (post_id,post_type,post_date,post_url,post_content)
+                VALUES (%s,%s,%s,%s,%s)
+                ON CONFLICT (post_id) DO NOTHING RETURNING post_id
+            """, value).fetchone()
+            inserted += result is not None
+        print(f"Inserted: {inserted} | Existing records preserved: {len(existing)}")
+    print("Post-only transaction committed.")
+
+
+if __name__ == "__main__" and "--posts-only" in sys.argv:
+    load_posts_only()
+    sys.exit(0)
+
+# Analytics-only and legacy modes follow.
+
+"""Optional insert-only analytics path for load_linkedin_to_neon.py."""
+import argparse
+import csv
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+import os
+from pathlib import Path
+import re
+import sys
+
+import psycopg
+import yaml
+
+
+def load_analytics_only():
+    parser = argparse.ArgumentParser(description="Insert missing post analytics only")
+    parser.add_argument("--analytics-only", action="store_true", required=True)
+    parser.add_argument("--dry-run", action="store_true", help="Validate without database writes")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent.parent
+    source = root / "data/processed/post_analytics_parsed.csv"
+    metrics = ["impressions", "reach", "reactions", "comments", "reposts", "saves",
+               "sends", "followers_gained", "profile_viewers"]
+    with source.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        required = {"post_id", *metrics}
+        if not required.issubset(reader.fieldnames or []):
+            raise ValueError("Analytics CSV is missing required columns")
+        rows = list(reader)
+    ids = [(r.get("post_id") or "").strip() for r in rows]
+    if not rows or any(not pid for pid in ids) or len(set(ids)) != len(ids):
+        raise ValueError("Analytics CSV is empty or has missing/duplicate post IDs")
+
+    def metric(value):
+        if value is None or not value.strip():
+            return None
+        try:
+            number = Decimal(value.strip())
+        except InvalidOperation as error:
+            raise ValueError("Invalid metric value") from error
+        if not number.is_finite() or number < 0 or number != number.to_integral_value():
+            raise ValueError("Metrics must be non-negative integers or NULL")
+        return int(number)
+
+    values = []
+    for pid, row in zip(ids, rows):
+        stamp = (row.get("collected_at") or "").strip()
+        timestamp = datetime.fromisoformat(stamp.replace("Z", "+00:00")) if stamp else None
+        if timestamp is not None and timestamp.tzinfo is None:
+            raise ValueError("Collection timestamp must include a timezone")
+        values.append((pid, row.get("post_url") or None, *(metric(row.get(k)) for k in metrics),
+                       timestamp, row.get("timestamp_source") or None))
+
+    def resolve(value):
+        if not isinstance(value, str):
+            return value
+        match = re.fullmatch(r"""\{\{\s*env_var\(\s*['"]([^'"]+)['"]\s*\)\s*\}\}""", value.strip())
+        return os.environ[match.group(1)] if match else value
+
+    profiles = yaml.safe_load((Path.home() / ".dbt/profiles.yml").read_text(encoding="utf-8"))
+    profile = profiles["linkedin_intelligence"]
+    config = profile["outputs"][profile.get("target", "dev")]
+    connection = {k: resolve(config[k]) for k in ("host", "dbname", "user")}
+    connection.update(password=resolve(config.get("password", config.get("pass"))),
+                      port=int(resolve(config.get("port", 5432))),
+                      sslmode=resolve(config.get("sslmode", "require")), connect_timeout=15)
+    with psycopg.connect(**connection) as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        if args.dry_run:
+            conn.execute("SET TRANSACTION READ ONLY")
+        parents = {r[0] for r in conn.execute(
+            "SELECT post_id FROM raw.linkedin_posts WHERE post_id=ANY(%s)", (ids,)).fetchall()}
+        missing = set(ids) - parents
+        if missing:
+            raise ValueError(f"{len(missing)} analytics IDs lack an inventory post; load cancelled")
+        existing = {r[0] for r in conn.execute(
+            "SELECT post_id FROM raw.linkedin_post_analytics WHERE post_id=ANY(%s)", (ids,)).fetchall()}
+        pending = [v for v in values if v[0] not in existing]
+        print(f"CSV rows: {len(values)} | Already present: {len(existing)} | Insert candidates: {len(pending)}")
+        if args.dry_run:
+            print("Dry run complete. No database records changed.")
+            return
+        triggers = conn.execute("""SELECT 1 FROM pg_trigger
+            WHERE tgrelid='raw.linkedin_post_analytics'::regclass AND NOT tgisinternal""").fetchone()
+        rules = conn.execute("""SELECT 1 FROM pg_rules
+            WHERE schemaname='raw' AND tablename='linkedin_post_analytics'""").fetchone()
+        if triggers or rules:
+            raise RuntimeError("Unexpected analytics table triggers or rules; load cancelled")
+        inserted = 0
+        for value in pending:
+            result = conn.execute("""
+                INSERT INTO raw.linkedin_post_analytics
+                    (post_id,post_url,impressions,reach,reactions,comments,reposts,saves,sends,
+                     followers_gained,profile_viewers,collected_at,timestamp_source)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (post_id) DO NOTHING RETURNING post_id
+            """, value).fetchone()
+            inserted += result is not None
+        print(f"Inserted: {inserted}; existing records preserved: {len(existing)}")
+    print("Analytics-only transaction committed.")
+
+
+if __name__ == "__main__" and "--analytics-only" in sys.argv:
+    load_analytics_only()
+    sys.exit(0)
+
+# Legacy loader follows. Its default mode may update existing records.
+
 
 from pathlib import Path
 from urllib.parse import unquote

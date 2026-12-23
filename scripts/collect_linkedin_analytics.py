@@ -5,10 +5,14 @@ import sys
 import time
 import shutil
 import tempfile
+import argparse
+import webbrowser
+from prepare_analytics_collection import extract_post_id
 
 import pandas as pd
 
 BASE = Path(__file__).resolve().parent.parent
+COLLECTION_SINCE = None
 QUEUE = BASE / "data/processed/analytics_collection_queue.csv"
 PARSED = BASE / "data/processed/post_analytics_parsed.csv"
 DOWNLOADS = Path.home() / "Downloads"
@@ -92,7 +96,10 @@ def process_single_report(report_path, expected_post_id):
                 f"Expected 1 analytics record, got {len(new_data)}."
             )
 
-        actual_post_id = str(new_data.iloc[0]["post_id"])
+        actual_post_id = extract_post_id(new_data.iloc[0]["post_url"])
+        if actual_post_id is None:
+            raise RuntimeError("Report post URL could not be matched.")
+        new_data["post_id"] = actual_post_id
 
         if actual_post_id != expected_post_id:
             raise RuntimeError(
@@ -110,6 +117,8 @@ def process_single_report(report_path, expected_post_id):
         if PARSED.exists():
             existing = pd.read_csv(PARSED, dtype=str)
 
+            if actual_post_id in set(existing["post_id"].dropna()):
+                raise RuntimeError("This post already has a local report. Existing data was preserved.")
             combined = pd.concat(
                 [existing, new_data],
                 ignore_index=True
@@ -117,13 +126,12 @@ def process_single_report(report_path, expected_post_id):
         else:
             combined = new_data
 
-        # Keep the latest processed record for each post.
-        combined = combined.drop_duplicates(
-            subset=["post_id"],
-            keep="last"
-        )
+        if combined["post_id"].duplicated().any():
+            raise RuntimeError("Duplicate local analytics IDs found. Existing file was preserved.")
 
-        combined.to_csv(PARSED, index=False)
+        temporary = PARSED.with_suffix(".tmp")
+        combined.to_csv(temporary, index=False)
+        temporary.replace(PARSED)
 
         print(f"Verified post ID: {actual_post_id}")
         print(f"Collected at (UTC): {collected_at}")
@@ -132,13 +140,10 @@ def process_single_report(report_path, expected_post_id):
 
 
 def refresh_queue():
-    subprocess.run(
-        [
-            sys.executable,
-            str(BASE / "scripts/prepare_analytics_collection.py")
-        ],
-        check=True
-    )
+    command = [sys.executable, str(BASE / "scripts/prepare_analytics_collection.py")]
+    if COLLECTION_SINCE:
+        command.extend(["--since", COLLECTION_SINCE])
+    subprocess.run(command, check=True)
 
     queue = pd.read_csv(QUEUE, dtype=str)
 
@@ -151,6 +156,7 @@ def refresh_queue():
 
 
 def collect():
+    refresh_queue()
     print("\nLINKEDIN ANALYTICS COLLECTION ASSISTANT")
     print("=" * 50)
 
@@ -172,11 +178,12 @@ def collect():
 
         before = downloaded_files()
 
-        subprocess.Popen(
-            ["firefox", post_url],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL
-        )
+        try:
+            browser = webbrowser.get("firefox")
+        except webbrowser.Error:
+            browser = webbrowser
+        if not browser.open(post_url):
+            print("Open the POST URL above manually.")
 
         print("\nIn Firefox:")
         print("1. Click View analytics.")
@@ -252,7 +259,8 @@ def collect():
         target = DESTINATION / file.name
 
         if target.exists():
-            target = DESTINATION / f"{post_id}_{file.name}"
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            target = DESTINATION / f"{post_id}_{stamp}_{file.name}"
 
         try:
             # Validate and parse before moving the report.
@@ -274,4 +282,11 @@ def collect():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--since", help="Only collect posts dated YYYY-MM-DD or later")
+    args = parser.parse_args()
+    if args.since:
+        from datetime import date
+        date.fromisoformat(args.since)
+    COLLECTION_SINCE = args.since
     collect()
