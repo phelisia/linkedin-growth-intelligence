@@ -28,3 +28,15 @@ models:
     marts:
       +materialized: table
       +schema: marts
+
+    reporting:
+      +materialized: table
+      +schema: reporting
+seeds:
+  linkedin_intelligence:
+    linkedin_post_categories:
+      +column_types:
+        post_id: text
+        content_category: text
+        reason_code: text
+        classification_status: text

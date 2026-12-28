@@ -1,12 +1,11 @@
 version: 2
 
 models:
-  - name: stg__linkedin_posts_analytics
-    description: "Staging model for LinkedIn post analytics."
-
+  - name: stg__linkedin_post_analytics
+    description: "Staging model for current LinkedIn post analytics observations."
     columns:
       - name: post_id
-        description: "Unique identifier for each LinkedIn post."
+        description: "LinkedIn post identifier."
         data_tests:
           - not_null
           - unique
