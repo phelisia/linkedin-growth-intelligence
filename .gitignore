@@ -1,3 +1,6 @@
+#dbtseed
+# Allow the dbt content category seed
+!/linkedin_intelligence/seeds/linkedin_post_categories.csv
 # Python environment
 .venv/
 __pycache__/
