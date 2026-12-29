@@ -53,7 +53,7 @@ jobs:
                 password: "$NEON_PASSWORD"
                 port: 5432
                 dbname: "$NEON_DATABASE"
-                schema: staging
+                schema: analytics
                 threads: 4
                 sslmode: require
           EOF
