@@ -1,5 +1,3 @@
-# Allow the dbt content category seed
-!/linkedin_intelligence/seeds/linkedin_post_categories.csv
 # Python environment
 .venv/
 __pycache__/
@@ -65,3 +63,5 @@ profiles.yml
 .idea/
 .DS_Store
 *.swp
+# Allow the dbt content category seed
+!/linkedin_intelligence/seeds/linkedin_post_categories.csv
