@@ -9,6 +9,7 @@ WITH post_performance AS (
     SELECT
         analytics_post_id,
         post_id,
+        post_content,
         publication_date,
         analytics_collected_at,
         timestamp_source,
@@ -45,6 +46,7 @@ eligible_analytics AS (
 
 SELECT
     post_id,
+    post_content,
     publication_date,
     analytics_collected_at,
     timestamp_source,

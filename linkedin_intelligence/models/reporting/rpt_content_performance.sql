@@ -8,6 +8,8 @@ SELECT
     d.post_date,
     d.publication_date,
     d.post_type,
+    d.post_content,
+    d.post_url,
     d.content_format_reporting as content_format,
     d.content_length,
     d.content_category,

@@ -55,6 +55,7 @@ SELECT
 
     p.content_format,
     p.content_format_reporting,
+    p.post_content IS NOT NULL AS has_content,
     p.media_count,
     p.media_confidence,
     p.needs_review,
