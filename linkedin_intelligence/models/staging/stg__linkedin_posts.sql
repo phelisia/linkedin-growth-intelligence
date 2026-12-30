@@ -6,17 +6,12 @@
 
 WITH source AS (
 
-    SELECT
-        post_id,
-        post_type,
-        post_date,
-        post_url,
-        post_content
+    SELECT *
     FROM {{ source('raw', 'linkedin_posts') }}
 
 ),
 
-final AS (
+renamed AS (
 
     SELECT
         post_id,
@@ -30,4 +25,4 @@ final AS (
 )
 
 SELECT *
-FROM final
+FROM renamed

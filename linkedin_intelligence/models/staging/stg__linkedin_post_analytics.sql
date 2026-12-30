@@ -6,6 +6,13 @@
 
 WITH source AS (
 
+    SELECT *
+    FROM {{ source('raw', 'linkedin_post_analytics') }}
+
+),
+
+renamed AS (
+
     SELECT
         post_id,
         post_url,
@@ -20,22 +27,9 @@ WITH source AS (
         profile_viewers,
         timestamp_source,
         collected_at
-    FROM {{ source('raw', 'linkedin_post_analytics') }}
+    FROM source
 
 )
 
-SELECT
-    post_id,
-    post_url,
-    impressions,
-    reach,
-    reactions,
-    comments,
-    reposts,
-    saves,
-    sends,
-    followers_gained,
-    profile_viewers,
-    timestamp_source,
-    collected_at
-FROM source
+SELECT *
+FROM renamed

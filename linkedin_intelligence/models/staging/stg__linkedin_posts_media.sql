@@ -7,19 +7,12 @@
 
 WITH source AS (
 
-    SELECT
-        post_id,
-        content_format,
-        media_count,
-        confidence,
-        evidence,
-        needs_review,
-        classified_at
+    SELECT *
     FROM {{ source('raw', 'linkedin_post_media') }}
 
 ),
 
-final AS (
+renamed AS (
 
     SELECT
         post_id,
@@ -34,4 +27,4 @@ final AS (
 )
 
 SELECT *
-FROM final
+FROM renamed
