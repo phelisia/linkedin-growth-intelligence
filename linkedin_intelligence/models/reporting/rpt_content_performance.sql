@@ -8,7 +8,7 @@ SELECT
     d.post_date,
     d.publication_date,
     d.post_type,
-    d.content_format_reporting,
+    d.content_format_reporting as content_format,
     d.content_length,
     d.content_category,
     d.classification_status,
