@@ -21,7 +21,9 @@ media AS (
 
     SELECT
         post_id,
-        content_format,
+         UPPER(LEFT(content_format, 1)) ||
+    REPLACE(SUBSTRING(content_format, 2), '_', ' ')
+        AS content_format,
         media_count,
         confidence,
         needs_review
