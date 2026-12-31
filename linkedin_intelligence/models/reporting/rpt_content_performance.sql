@@ -10,7 +10,7 @@ SELECT
     d.post_type AS "Post Type",
     d.post_content AS "Post Content",
     d.post_url AS "Post URL",
-    d.content_format_reporting as "Content Format ",
+    d.content_format_reporting as "Content Format",
     d.content_length AS "Content Length",
     d.content_category AS "Content Category",
     d.classification_status AS "Classification Status",
