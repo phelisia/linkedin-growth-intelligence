@@ -4,7 +4,7 @@
 -- Grain: One row per inventory post
 -- Key: post_id
 
-WITH posts AS (
+WITH source_posts AS (
 
     SELECT
         post_id,
@@ -14,6 +14,23 @@ WITH posts AS (
         post_url,
         post_content
     FROM {{ ref('stg__linkedin_posts') }}
+
+),
+
+posts AS (
+
+    SELECT
+        post_id,
+        post_type,
+        post_date AS post_date_utc,
+        publication_date AS publication_date_utc,
+        (post_date AT TIME ZONE 'UTC') AT TIME ZONE 'Africa/Nairobi'
+            AS post_date,
+        ((post_date AT TIME ZONE 'UTC') AT TIME ZONE 'Africa/Nairobi')::date
+            AS publication_date,
+        post_url,
+        post_content
+    FROM source_posts
 
 ),
 
@@ -57,6 +74,8 @@ joined AS (
         p.post_type,
         p.post_date,
         p.publication_date,
+        p.post_date_utc,
+        p.publication_date_utc,
         p.post_url,
         p.post_content,
 

@@ -1,6 +1,12 @@
 -- One row per calendar date across the source reporting periods.
 WITH dates_in_use AS (
-    SELECT publication_date AS date_day FROM {{ ref('stg__linkedin_posts') }} WHERE publication_date IS NOT NULL
+    SELECT publication_date AS date_day
+    FROM {{ ref('int_linkedin_post_performance') }}
+    WHERE publication_date IS NOT NULL
+    UNION ALL
+    SELECT publication_date_utc
+    FROM {{ ref('int_linkedin_post_performance') }}
+    WHERE publication_date_utc IS NOT NULL
     UNION ALL
     SELECT metric_date FROM {{ ref('stg__linkedin_follower_history') }}
     UNION ALL
