@@ -8,6 +8,10 @@ with_previous_post AS (
            LAG(post_date) OVER (ORDER BY post_date, post_id) AS previous_post_date
     FROM posts
 )
-SELECT post_id, post_date, publication_date, previous_post_date,
-       EXTRACT(EPOCH FROM (post_date - previous_post_date)) / 3600.0 AS hours_since_previous_post
+SELECT
+    post_id AS "Post ID",
+    post_date AS "Post Date",
+    publication_date AS "Publication Date",
+    previous_post_date AS "Previous Post Date",
+    EXTRACT(EPOCH FROM (post_date - previous_post_date)) / 3600.0 AS "Hours Since Previous Post"
 FROM with_previous_post

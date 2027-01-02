@@ -139,37 +139,44 @@ models:
 
   - name: rpt_account_daily_performance
     columns:
-      - name: metric_date
+      - name: Metric Date
+        quote: true
         data_tests: [not_null]
 
   - name: rpt_audience_composition
     columns:
-      - name: category
+      - name: Category
+        quote: true
         data_tests: [not_null]
 
   - name: rpt_content_demographics
     columns:
-      - name: category
+      - name: Category
+        quote: true
         data_tests: [not_null]
 
   - name: rpt_account_snapshot
     columns:
-      - name: snapshot_date
+      - name: Snapshot Date
+        quote: true
         data_tests: [not_null]
 
   - name: rpt_publishing_intervals
     columns:
-      - name: post_id
+      - name: Post ID
+        quote: true
         data_tests: [not_null, unique]
 
 
   - name: rpt_follower_monthly
     columns:
-      - name: month_start
+      - name: Month Start
+        quote: true
         data_tests: [not_null]
 
   - name: rpt_publishing_frequency
     columns:
-      - name: week_start_date
+      - name: Week Start Date
+        quote: true
         data_tests: [not_null, unique]
 

@@ -21,18 +21,18 @@ with_previous_month AS (
     FROM monthly_followers
 )
 SELECT
-    snapshot_date,
-    month_start,
-    days_with_follower_data,
-    total_new_followers,
-    avg_daily_new_followers,
-    max_daily_new_followers,
-    min_daily_new_followers,
-    zero_follower_acquisition_days,
+    snapshot_date AS "Snapshot Date",
+    month_start AS "Month Start",
+    days_with_follower_data AS "Days With Follower Data",
+    total_new_followers AS "Total New Followers",
+    avg_daily_new_followers AS "Average Daily New Followers",
+    max_daily_new_followers AS "Maximum Daily New Followers",
+    min_daily_new_followers AS "Minimum Daily New Followers",
+    zero_follower_acquisition_days AS "Zero Follower Acquisition Days",
     CASE
         WHEN previous_month_start = (month_start - INTERVAL '1 month')::date
          AND previous_avg_daily_new_followers <> 0
         THEN 100.0 * (avg_daily_new_followers - previous_avg_daily_new_followers)
              / previous_avg_daily_new_followers
-    END AS follower_acquisition_trend_pct
+    END AS "Follower Acquisition Trend Pct"
 FROM with_previous_month

@@ -22,14 +22,14 @@ week_spine AS (
     FROM date_bounds
 )
 SELECT
-    w.week_start_date,
-    (w.week_start_date + INTERVAL '6 days')::date AS week_end_date,
-    COUNT(p.post_id) AS posts_published,
-    COUNT(p.post_id) AS posts_per_week,
-    w.first_post_date AS observed_period_start,
-    w.last_post_date AS observed_period_end,
+    w.week_start_date AS "Week Start Date",
+    (w.week_start_date + INTERVAL '6 days')::date AS "Week End Date",
+    COUNT(p.post_id) AS "Posts Published",
+    COUNT(p.post_id) AS "Posts Per Week",
+    w.first_post_date AS "Observed Period Start",
+    w.last_post_date AS "Observed Period End",
     (w.week_start_date < w.first_post_date
-     OR (w.week_start_date + INTERVAL '6 days')::date > w.last_post_date) AS is_partial_week
+     OR (w.week_start_date + INTERVAL '6 days')::date > w.last_post_date) AS "Is Partial Week"
 FROM week_spine AS w
 LEFT JOIN posts AS p
     ON p.publication_date >= w.week_start_date
